@@ -163,6 +163,13 @@ cat <<'EOF_GIT' > "${FIXTURE_DIR}/.gitconfig"
 EOF_GIT
 chmod 600 "${TEST_KEY_PATH}" "${FIXTURE_DIR}/.git-credentials" "${FIXTURE_DIR}/.config/gh/hosts.yml"
 chmod 644 "${TEST_KEY_PATH}.pub" "${FIXTURE_DIR}/.ssh/allowed_signers" "${FIXTURE_DIR}/.gitconfig"
+# On hosts where the invoking user is not uid 1000 (e.g. GitHub Actions ubuntu-latest uid 1001),
+# chown the bind-mounted fixture to uid/gid 1000 so --user 1000:1000 can read 0600/0700 files.
+FIXTURE_CHOWNED=0
+if [ "${ENGINE}" = "docker" ] && [ "$(id -u)" -ne 1000 ] && [ "$(id -u)" -ne 0 ]; then
+    "${ENGINE}" run --rm -v "${FIXTURE_DIR}:/target" --entrypoint /bin/chown "${IMAGE}" -R 1000:1000 /target
+    FIXTURE_CHOWNED=1
+fi
 
 set +e
 POSITIVE_OUT="$("${ENGINE}" run --rm "${ENGINE_EXTRA_FLAGS[@]}" \
@@ -190,7 +197,11 @@ else
     fail "positive commit signing failed (rc=${POSITIVE_RC}): ${POSITIVE_OUT}"
 fi
 
-mv "${TEST_KEY_PATH}.pub" "${TEST_KEY_PATH}.pub.bak"
+if [ "${FIXTURE_CHOWNED}" -eq 1 ]; then
+    "${ENGINE}" run --rm -v "${FIXTURE_DIR}:/target" --entrypoint /bin/mv "${IMAGE}" /target/.ssh/id_ed25519_sk.pub /target/.ssh/id_ed25519_sk.pub.bak
+else
+    mv "${TEST_KEY_PATH}.pub" "${TEST_KEY_PATH}.pub.bak"
+fi
 set +e
 NEGATIVE_OUT="$("${ENGINE}" run --rm "${ENGINE_EXTRA_FLAGS[@]}" \
     --user 1000:1000 -e SSH_AUTH_SOCK= \
@@ -209,7 +220,11 @@ NEGATIVE_OUT="$("${ENGINE}" run --rm "${ENGINE_EXTRA_FLAGS[@]}" \
     ' 2>&1)"
 NEGATIVE_RC=$?
 set -e
-mv "${TEST_KEY_PATH}.pub.bak" "${TEST_KEY_PATH}.pub"
+if [ "${FIXTURE_CHOWNED}" -eq 1 ]; then
+    "${ENGINE}" run --rm -v "${FIXTURE_DIR}:/target" --entrypoint /bin/mv "${IMAGE}" /target/.ssh/id_ed25519_sk.pub.bak /target/.ssh/id_ed25519_sk.pub
+else
+    mv "${TEST_KEY_PATH}.pub.bak" "${TEST_KEY_PATH}.pub"
+fi
 if [ "${NEGATIVE_RC}" -ne 0 ] && echo "${NEGATIVE_OUT}" | grep -Eqi "(Couldn't load public key|failed to write commit object)"; then
     pass "negative commit signing failed as expected without .pub"
 else
