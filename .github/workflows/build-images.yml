@@ -1,0 +1,224 @@
+---
+name: Build Images
+
+on:
+    push:
+        branches: ["main"]
+        paths:
+            - "apps/**"
+            - "shared/**"
+            - ".dockerignore"
+            - ".github/workflows/build-images.yml"
+    pull_request:
+        branches: ["main"]
+        paths:
+            - "apps/**"
+            - "shared/**"
+            - ".dockerignore"
+            - ".github/workflows/build-images.yml"
+    schedule:
+        # Weekly rebuild to pick up upstream base-image CVE fixes and agy updates.
+        - cron: "0 7 * * 1"
+    workflow_dispatch:
+        inputs:
+            app:
+                description: "App directory under apps/ to build (empty builds all apps)"
+                required: false
+                default: ""
+                type: string
+
+concurrency:
+    group: build-images-${{ github.ref }}-${{ github.event_name }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+    contents: read
+
+jobs:
+    detect-changes:
+        runs-on: ubuntu-latest
+        outputs:
+            apps: ${{ steps.detect.outputs.apps }}
+            has_apps: ${{ steps.detect.outputs.has_apps }}
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 0
+
+            - name: Detect changed apps
+              id: detect
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  INPUT_APP: ${{ inputs.app }}
+                  PUSH_BEFORE: ${{ github.event.before }}
+                  PR_BASE: ${{ github.event.pull_request.base.sha }}
+                  PR_HEAD: ${{ github.event.pull_request.head.sha }}
+              run: |
+                  set -euo pipefail
+                  python3 - <<'PY'
+                  import json
+                  import os
+                  import subprocess
+                  import sys
+                  from pathlib import Path
+
+                  all_apps = sorted(
+                      p.parent.name
+                      for p in Path("apps").glob("*/Dockerfile")
+                      if p.is_file()
+                  )
+
+                  event = os.environ["EVENT_NAME"]
+                  input_app = os.environ.get("INPUT_APP", "").strip()
+
+                  def diff_files(base: str, head: str) -> list[str] | None:
+                      if not base or set(base) == {"0"}:
+                          return None
+                      check = subprocess.run(
+                          ["git", "cat-file", "-e", f"{base}^{{commit}}"],
+                          capture_output=True,
+                      )
+                      if check.returncode != 0:
+                          return None
+                      out = subprocess.check_output(
+                          ["git", "diff", "--name-only", f"{base}...{head}"],
+                          text=True,
+                      )
+                      return [line.strip() for line in out.splitlines() if line.strip()]
+
+                  if event == "schedule":
+                      selected = all_apps
+                  elif event == "workflow_dispatch":
+                      if not input_app:
+                          selected = all_apps
+                      elif input_app in all_apps:
+                          selected = [input_app]
+                      else:
+                          print(f"::error::Unknown app '{input_app}'. Available: {all_apps}", file=sys.stderr)
+                          sys.exit(1)
+                  else:
+                      if event == "pull_request":
+                          files = diff_files(os.environ.get("PR_BASE", ""), os.environ.get("PR_HEAD", "HEAD"))
+                      else:
+                          files = diff_files(os.environ.get("PUSH_BEFORE", ""), "HEAD")
+
+                      if files is None:
+                          selected = all_apps
+                      else:
+                          chosen: set[str] = set()
+                          build_all = False
+                          for f in files:
+                              if f in (".dockerignore", ".github/workflows/build-images.yml"):
+                                  build_all = True
+                              elif f == "shared/check-runner-agent.py":
+                                  if "actions-runner" in all_apps:
+                                      chosen.add("actions-runner")
+                              elif f.startswith("shared/"):
+                                  build_all = True
+                              elif f.startswith("apps/"):
+                                  parts = f.split("/", 2)
+                                  if len(parts) >= 2 and parts[1] in all_apps:
+                                      chosen.add(parts[1])
+                          selected = all_apps if build_all else sorted(chosen)
+
+                  apps_json = json.dumps(selected)
+                  has_apps = "true" if selected else "false"
+                  print(f"Selected apps: {apps_json}")
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                      fh.write(f"apps={apps_json}\n")
+                      fh.write(f"has_apps={has_apps}\n")
+                  PY
+
+    build:
+        needs: detect-changes
+        if: needs.detect-changes.outputs.has_apps == 'true'
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        permissions:
+            contents: read
+            packages: write
+        strategy:
+            fail-fast: false
+            matrix:
+                app: ${{ fromJson(needs.detect-changes.outputs.apps) }}
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - name: Assert runner agent pin is current
+              if: matrix.app == 'actions-runner'
+              run: python3 shared/check-runner-agent.py
+
+            - name: Load shared version pins as build-args
+              id: pins
+              run: |
+                  set -euo pipefail
+                  {
+                      echo "build-args<<EOF"
+                      grep -vE '^(#|$)' shared/versions.env
+                      echo "EOF"
+                  } >> "${GITHUB_OUTPUT}"
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+            - name: Compute image metadata
+              id: meta
+              uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+              with:
+                  images: ghcr.io/${{ github.repository_owner }}/${{ matrix.app }}
+                  tags: |
+                      type=sha,prefix=sha-,format=short
+                      type=raw,value=latest,enable={{is_default_branch}}
+                      type=ref,event=pr
+
+            - name: Build and load image for validation
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: .
+                  file: apps/${{ matrix.app }}/Dockerfile
+                  load: true
+                  push: false
+                  tags: ${{ steps.meta.outputs.tags }}
+                  labels: ${{ steps.meta.outputs.labels }}
+                  build-args: ${{ steps.pins.outputs.build-args }}
+                  cache-from: type=gha,scope=${{ matrix.app }}
+                  cache-to: type=gha,mode=max,scope=${{ matrix.app }}
+
+            - name: Run app tests
+              env:
+                  APP: ${{ matrix.app }}
+                  TAGS: ${{ steps.meta.outputs.tags }}
+              run: |
+                  set -euo pipefail
+                  test_tag="$(printf '%s\n' "${TAGS}" | head -n 1)"
+                  ./apps/"${APP}"/test.sh "${test_tag}"
+
+            - name: Verify no credentials are baked into the image
+              env:
+                  TAGS: ${{ steps.meta.outputs.tags }}
+              run: |
+                  set -euo pipefail
+                  test_tag="$(printf '%s\n' "${TAGS}" | head -n 1)"
+                  ./shared/verify-no-credentials.sh "${test_tag}"
+
+            - name: Log in to GitHub Container Registry
+              if: github.event_name != 'pull_request'
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Push validated tags to GHCR
+              if: github.event_name != 'pull_request'
+              env:
+                  TAGS: ${{ steps.meta.outputs.tags }}
+              run: |
+                  set -euo pipefail
+                  while IFS= read -r tag; do
+                      [ -n "${tag}" ] || continue
+                      docker push "${tag}"
+                      echo "Published ${tag}" >> "${GITHUB_STEP_SUMMARY}"
+                  done <<< "${TAGS}"

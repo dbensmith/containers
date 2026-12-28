@@ -1,0 +1,107 @@
+---
+# Prune runner-image versions older than 90 days (#187).
+#
+# GitHub Packages has NO automatic retention — every published version is kept
+# forever until something deletes it. The pool always runs `latest`, so old
+# `sha-*` tags are only a rollback window, and 90 days is that window.
+#
+# Runs on ubuntu-slim: this is API calls and jq, exactly the lightweight
+# automation profile slim is for, at a third the per-minute cost.
+#
+# REQUIRES the GHCR_CLEANUP_TOKEN secret — a *classic* PAT with `read:packages`
+# and `delete:packages`. GITHUB_TOKEN cannot delete versions of a user-owned
+# package, and fine-grained PATs are not supported by GitHub Packages at all;
+# see https://docs.github.com/en/rest/packages/packages. The job fails loudly
+# rather than silently pruning nothing if the secret is missing.
+name: GHCR Cleanup
+
+on:
+    schedule:
+        # Weekly. Retention is a 90-day boundary, so checking daily buys
+        # nothing and just burns minutes.
+        - cron: "0 7 * * 1"
+    workflow_dispatch:
+        inputs:
+            dry_run:
+                description: "List what would be deleted without deleting it"
+                type: boolean
+                default: true
+
+jobs:
+    Prune:
+        runs-on: ubuntu-slim
+        strategy:
+            matrix:
+                package: [actions-runner, paseo-with-agents]
+        env:
+            PACKAGE: ${{ matrix.package }}
+            RETENTION_DAYS: 90
+            # Never drop below this many versions regardless of age, so a long
+            # quiet period cannot leave the package empty.
+            MIN_KEEP: 5
+            DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        steps:
+            - name: Assert the cleanup token is present
+              env:
+                  GH_TOKEN: ${{ secrets.GHCR_CLEANUP_TOKEN }}
+              run: |
+                  if [ -z "${GH_TOKEN}" ]; then
+                      echo "::error::GHCR_CLEANUP_TOKEN is not set. Create a classic PAT with read:packages + delete:packages and add it as a repository secret."
+                      exit 1
+                  fi
+
+            - name: Prune versions older than the retention window
+              env:
+                  GH_TOKEN: ${{ secrets.GHCR_CLEANUP_TOKEN }}
+              run: |
+                  set -euo pipefail
+                  cutoff=$(date -u -d "${RETENTION_DAYS} days ago" +%s)
+
+                  # Paginate: a package accumulating a version per merge will
+                  # exceed one page well inside the retention window.
+                  versions=$(gh api --paginate \
+                      "/user/packages/container/${PACKAGE}/versions" \
+                      --jq '.[] | {id, created: .created_at, tags: (.metadata.container.tags // [])}')
+
+                  total=$(printf '%s\n' "${versions}" | grep -c . || true)
+                  echo "Found ${total} version(s); retention ${RETENTION_DAYS}d, min keep ${MIN_KEEP}, dry_run=${DRY_RUN}"
+
+                  # Newest first, so `head -n MIN_KEEP` is the protected set.
+                  keep_ids=$(printf '%s\n' "${versions}" \
+                      | jq -rs 'sort_by(.created) | reverse | .[0:'"${MIN_KEEP}"'] | .[].id')
+
+                  deleted=0
+                  while read -r v; do
+                      [ -n "${v}" ] || continue
+                      id=$(jq -r '.id' <<<"${v}")
+                      created=$(jq -r '.created' <<<"${v}")
+                      tags=$(jq -r '.tags | join(",")' <<<"${v}")
+
+                      # `latest` is what the pool pulls — never delete it, at
+                      # any age. Same for anything still explicitly tagged that
+                      # a host might be pinned to via actions_runner_image_tag.
+                      if grep -qx "${id}" <<<"${keep_ids}"; then
+                          echo "keep  ${id} (${created}) [${tags}] — within min-keep"
+                          continue
+                      fi
+                      if [ "${tags}" = "latest" ] || [[ ",${tags}," == *",latest,"* ]]; then
+                          echo "keep  ${id} (${created}) [${tags}] — tagged latest"
+                          continue
+                      fi
+                      if [ "$(date -u -d "${created}" +%s)" -ge "${cutoff}" ]; then
+                          echo "keep  ${id} (${created}) [${tags}] — inside retention"
+                          continue
+                      fi
+
+                      if [ "${DRY_RUN}" = "true" ]; then
+                          echo "WOULD DELETE ${id} (${created}) [${tags}]"
+                      else
+                          echo "delete ${id} (${created}) [${tags}]"
+                          gh api --method DELETE \
+                              "/user/packages/container/${PACKAGE}/versions/${id}"
+                      fi
+                      deleted=$((deleted + 1))
+                  done < <(printf '%s\n' "${versions}" | jq -c '.')
+
+                  echo "${deleted} version(s) past retention (dry_run=${DRY_RUN})" \
+                      >> "${GITHUB_STEP_SUMMARY}"
