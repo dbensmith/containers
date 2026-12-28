@@ -2,9 +2,9 @@
 # apps/actions-runner/entrypoint.sh
 #
 # Registers this container as an --ephemeral GitHub Actions runner and runs
-# exactly one job (Approach C from design spike #190: the Quadlet unit carries
-# Restart=always, so podman restarts the container after each job and this
-# script re-registers a fresh runner). Runs as the non-root `runner` user.
+# exactly one job (the supervising unit carries Restart=always, so the container
+# restarts after each job and this script re-registers a fresh runner). Runs as
+# the non-root `runner` user.
 #
 # Configuration (injected by the Quadlet unit / EnvironmentFile — never baked):
 #   RUNNER_REPO_URL            required  e.g. https://github.com/OWNER/REPO
@@ -13,7 +13,7 @@
 #                                        stale registration after crashes
 #   RUNNER_LABELS              required  comma-separated, e.g. "Staging"
 #   RUNNER_JIT_CONFIG          optional  pre-minted JIT config; used verbatim
-#                                        (M3 path, no config.sh state on disk)
+#                                        (no config.sh state on disk)
 #   RUNNER_REGISTRATION_TOKEN  optional  pre-minted registration token; NOTE:
 #                                        these expire after ~1 hour, so a
 #                                        static token in the env file only
@@ -21,9 +21,7 @@
 #                                        fine for smoke tests, not steady state
 #   GITHUB_PAT                 optional  PAT scoped to runner administration;
 #                                        used to mint a fresh registration
-#                                        token on every (re)start. This is the
-#                                        steady-state credential for M1 unless
-#                                        spike #190 lands on something else.
+#                                        token on every (re)start.
 #
 # One of RUNNER_JIT_CONFIG / RUNNER_REGISTRATION_TOKEN / GITHUB_PAT must be set.
 set -euo pipefail
@@ -90,7 +88,7 @@ log "registering ephemeral runner '${RUNNER_NAME}' (labels: ${RUNNER_LABELS})"
     --work _work
 
 # Secret-zero hygiene: job steps run as children of run.sh and must not see
-# the pool's registration credential in their environment (#186).
+# the pool's registration credential in their environment.
 unset GITHUB_PAT RUNNER_REGISTRATION_TOKEN token
 
 exec ./run.sh

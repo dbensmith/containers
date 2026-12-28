@@ -265,21 +265,21 @@ fi
 set +e
 ENV_OUT="$("${ENGINE}" run --rm "${ENGINE_EXTRA_FLAGS[@]}" \
     --user 1000:1000 -e SSH_AUTH_SOCK= \
-    -e SUBQ_API_KEY="dummy_subq_key" \
-    -e DEEPSEEK_API_KEY="dummy_deepseek_key" \
-    -e NVIDIA_API_KEY="dummy_nvidia_key" \
-    -e CONTEXT7_API_KEY="dummy_context7_key" \
+    -e TEST_PROVIDER_A_API_KEY="dummy_provider_a_key" \
+    -e TEST_PROVIDER_B_API_KEY="dummy_provider_b_key" \
+    -e TEST_PROVIDER_C_API_KEY="dummy_provider_c_key" \
+    -e TEST_PROVIDER_D_API_KEY="dummy_provider_d_key" \
     -v "${FIXTURE_DIR}:/home/paseo:Z" \
     --entrypoint /bin/bash "${IMAGE}" -c '
         set -euo pipefail
-        env | grep -E "^(SUBQ|DEEPSEEK|NVIDIA|CONTEXT7)_API_KEY=" | sort
+        env | grep -E "^TEST_PROVIDER_[ABCD]_API_KEY=" | sort
     ' 2>&1)"
 ENV_RC=$?
 set -e
-EXPECTED_ENV="CONTEXT7_API_KEY=dummy_context7_key
-DEEPSEEK_API_KEY=dummy_deepseek_key
-NVIDIA_API_KEY=dummy_nvidia_key
-SUBQ_API_KEY=dummy_subq_key"
+EXPECTED_ENV="TEST_PROVIDER_A_API_KEY=dummy_provider_a_key
+TEST_PROVIDER_B_API_KEY=dummy_provider_b_key
+TEST_PROVIDER_C_API_KEY=dummy_provider_c_key
+TEST_PROVIDER_D_API_KEY=dummy_provider_d_key"
 if [ "${ENV_RC}" -eq 0 ] && [ "${ENV_OUT}" = "${EXPECTED_ENV}" ]; then
     pass "provider environment variables visible in container"
 else
