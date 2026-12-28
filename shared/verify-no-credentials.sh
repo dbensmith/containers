@@ -90,7 +90,7 @@ container=$("${ENGINE}" create "${IMAGE}")
 trap '"${ENGINE}" rm -f "${container}" >/dev/null 2>&1 || true; rm -rf "${rootfs}"' EXIT
 "${ENGINE}" export "${container}" | tar -x -C "${rootfs}" 2>/dev/null || true
 
-our_paths=(home root etc/actions-runner opt/actions-runner/.credentials home/paseo home/code/repos etc/paseo-seed)
+our_paths=(home root etc/actions-runner opt/actions-runner/.credentials home/paseo home/code/repos)
 cred_hits=""
 for p in "${our_paths[@]}"; do
     [ -e "${rootfs}/${p}" ] || continue

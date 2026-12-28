@@ -3,8 +3,8 @@
 #
 # The paseo-with-agents child image: the Paseo daemon base
 # (ghcr.io/getpaseo/paseo) plus agent CLIs (claude, opencode, omp, agy,
-# gsd-core, apm, bun, gh, uv, op) and the pre-seeded zeeq-ai/paseo-profiles
-# plugin, published to ghcr.io/<owner>/paseo-with-agents.
+# gsd-core, apm, bun, gh, uv, op), published to
+# ghcr.io/<owner>/paseo-with-agents.
 #
 # Build context is the REPO ROOT (COPY paths are repo-root-relative).
 # Every version pin lives in shared/versions.env and is passed in as a build
@@ -13,16 +13,16 @@
 #   ./scripts/build.sh paseo-with-agents paseo-with-agents:test
 #
 # Base image invariants (verified against ghcr.io/getpaseo/paseo:0.23.0):
-#   - NO `USER` directive. The base image runs as root so entrypoint-seed.sh
-#     and paseo-docker-entrypoint can seed/chown /home/paseo before gosu
-#     drops to the non-root `paseo` user (uid/gid 1000).
+#   - NO `USER` directive. The base image runs as root so
+#     paseo-docker-entrypoint can create/chown /home/paseo before gosu drops
+#     to the non-root `paseo` user (uid/gid 1000).
+#   - NO custom `ENTRYPOINT`/`CMD`. Inherits upstream
+#     ["/usr/bin/tini", "--", "/usr/local/bin/paseo-docker-entrypoint"].
 #   - NO `ENV HOME=...`. The entrypoint reads HOME at runtime; build-time
 #     installers use per-RUN `env $IMGBUILD_ENV` (an ARG, never ENV) to keep
 #     install-time writes out of the runtime HOME/XDG volume.
 #   - NO `WORKDIR` or `HEALTHCHECK` override; inherits /workspace and the
 #     base image's /api/health probe.
-#   - `ENTRYPOINT` chains into /usr/local/bin/paseo-docker-entrypoint under
-#     /usr/bin/tini after first-boot plugin seeding.
 
 ARG PASEO_BASE_IMAGE
 FROM ${PASEO_BASE_IMAGE}
@@ -36,7 +36,6 @@ ARG BUN_VERSION
 ARG GH_VERSION
 ARG UV_VERSION
 ARG AGY_VERSION
-ARG PASEO_PROFILES_REF
 
 # Build-time-only redirection so installers do not write root-owned files
 # into the runtime /home/paseo volume or XDG_* directories. Declared as ARG
@@ -106,70 +105,6 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/agy; \
     rm -rf /tmp/imgbuild
 
-# Pre-install zeeq-ai/paseo-profiles via a short-lived local daemon in one
-# layer, snapshot ONLY plugins/ (without .staging/) and config.json into
-# /etc/paseo-seed/.paseo, and wipe /home/paseo/.paseo so daemon-keypair.json,
-# server-id, paseo.db, sockets, and logs are never baked into the image.
-# Removes only @react-native/debugger-frontend (unused mobile debugger UI that
-# embeds Chromium's public CrUX API key in crux-manager.js); keeps @getpaseo/*
-# and react-native types required by Paseo's esbuild plugin compiler.
-RUN set -eux; \
-    mkdir -p /home/paseo/.paseo; \
-    printf '{"version":1,"pluginsEnabled":true}\n' > /home/paseo/.paseo/config.json; \
-    chown -R paseo:paseo /home/paseo/.paseo; \
-    PASEO_PROFILES_REF="${PASEO_PROFILES_REF}" gosu paseo bash -c ' \
-        set -euo pipefail; \
-        export HOME=/home/paseo; \
-        export PASEO_HOME=/home/paseo/.paseo; \
-        export PASEO_LISTEN=127.0.0.1:16767; \
-        export PASEO_WEB_UI_ENABLED=false; \
-        export PASEO_VOICE_MODE_ENABLED=false; \
-        export PASEO_DICTATION_ENABLED=false; \
-        export PASEO_RELAY_ENABLED=false; \
-        node "$(cat /etc/paseo-server-entry)" > /tmp/paseo-seed-daemon.log 2>&1 & \
-        dpid=$!; \
-        stop_daemon() { \
-            kill "${dpid}" 2>/dev/null || true; \
-            for _ in $(seq 1 10); do \
-                if ! kill -0 "${dpid}" 2>/dev/null; then return 0; fi; \
-                sleep 1; \
-            done; \
-            kill -9 "${dpid}" 2>/dev/null || true; \
-            wait "${dpid}" 2>/dev/null || true; \
-        }; \
-        trap stop_daemon EXIT; \
-        healthy=0; \
-        for _ in $(seq 1 30); do \
-            if curl -fsS http://127.0.0.1:16767/api/health >/dev/null 2>&1; then \
-                healthy=1; \
-                break; \
-            fi; \
-            sleep 1; \
-        done; \
-        if [ "${healthy}" -ne 1 ]; then \
-            cat /tmp/paseo-seed-daemon.log >&2; \
-            exit 1; \
-        fi; \
-        paseo plugin install https://github.com/zeeq-ai/paseo-profiles.git --ref "${PASEO_PROFILES_REF}" --json; \
-        paseo plugin ls --json | node -e " \
-            const fs = require(\"fs\"); \
-            const list = JSON.parse(fs.readFileSync(0, \"utf8\")); \
-            const p = list.find((x) => x.id === \"paseo-profiles\"); \
-            if (!p || p.status !== \"running\") { \
-                console.error(\"paseo-profiles not running:\", JSON.stringify(list)); \
-                process.exit(1); \
-            } \
-        "; \
-    '; \
-    rm -rf /etc/paseo-seed; \
-    mkdir -p /etc/paseo-seed/.paseo; \
-    cp -a /home/paseo/.paseo/plugins /etc/paseo-seed/.paseo/plugins; \
-    cp -a /home/paseo/.paseo/config.json /etc/paseo-seed/.paseo/config.json; \
-    rm -rf /etc/paseo-seed/.paseo/plugins/.staging; \
-    rm -rf /etc/paseo-seed/.paseo/plugins/paseo-profiles/*/checkout/node_modules/@react-native/debugger-frontend; \
-    chmod -R a+rX /etc/paseo-seed; \
-    rm -rf /home/paseo/.paseo /tmp/paseo-seed-daemon.log /tmp/imgbuild
-
 # Build-time verification as the non-root paseo user.
 RUN set -eux; \
     mkdir -p /tmp/imgbuild; \
@@ -183,13 +118,4 @@ RUN set -eux; \
         command -v ssh-keygen; \
         command -v gsd-core; \
     '; \
-    grep -q 'paseo-profiles' /etc/paseo-seed/.paseo/plugins/sources.json; \
-    grep -q 'paseo-profiles' /etc/paseo-seed/.paseo/config.json; \
-    test ! -e /etc/paseo-seed/.paseo/daemon-keypair.json; \
-    test ! -e /etc/paseo-seed/.paseo/server-id; \
-    test ! -e /etc/paseo-seed/.paseo/paseo.db; \
     rm -rf /tmp/imgbuild
-
-COPY --chown=root:root --chmod=0755 apps/paseo-with-agents/entrypoint-seed.sh /usr/local/bin/entrypoint-seed.sh
-
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint-seed.sh"]

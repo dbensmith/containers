@@ -1,6 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>dbensmith/renovate-config"],
+  "extends": [
+    "github>dbensmith/renovate-config"
+  ],
   "customDatasources": {
     "antigravity": {
       "defaultRegistryUrlTemplate": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
@@ -12,19 +14,22 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track tool versions, container image tag@sha256 digests, and git-refs commit SHAs in shared/versions.env",
-      "managerFilePatterns": ["/^shared\\/versions\\.env$/"],
+      "description": "Track tool versions and container image tag@sha256 digests in shared/versions.env",
+      "managerFilePatterns": [
+        "/^shared\\/versions\\.env$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?(?: extractVersion=(?<extractVersion>\\S+))?\\r?\\n\\w+=(?<currentValue>\\d[^\\s]*)",
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\r?\\n\\w+=\\S+?:(?<currentValue>[^@\\s]+)@sha256:(?<currentDigest>[0-9a-f]{64})",
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) currentValue=(?<currentValue>\\S+)\\r?\\n\\w+=(?<currentDigest>[0-9a-f]{40})"
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\r?\\n\\w+=\\S+?:(?<currentValue>[^@\\s]+)@sha256:(?<currentDigest>[0-9a-f]{64})"
       ],
       "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver{{/if}}"
     },
     {
       "customType": "regex",
       "description": "Track inline renovate-annotated ARG *_VERSION pins in apps/*/Dockerfile",
-      "managerFilePatterns": ["/^apps\\/[^/]+\\/Dockerfile$/"],
+      "managerFilePatterns": [
+        "/^apps\\/[^/]+\\/Dockerfile$/"
+      ],
       "matchStrings": [
         "^[ \\t]*#[ \\t]*renovate:[ \\t]*datasource=(?<datasource>\\S+)[ \\t]+depName=(?<depName>\\S+)(?:[ \\t]+versioning=(?<versioning>\\S+))?(?:[ \\t]+extractVersion=(?<extractVersion>\\S+))?[ \\t]*\\r?\\n[ \\t]*ARG[ \\t]+[A-Za-z_][A-Za-z0-9_]*_VERSION=(?<currentValue>[^\\s#]+)"
       ],
@@ -34,27 +39,42 @@
   "packageRules": [
     {
       "description": "Pin digests for GitHub Actions and Dockerfiles",
-      "matchManagers": ["github-actions", "dockerfile"],
+      "matchManagers": [
+        "github-actions",
+        "dockerfile"
+      ],
       "pinDigests": true
     },
     {
-      "matchDatasources": ["github-releases"],
-      "matchPackageNames": ["cli/cli"],
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "matchPackageNames": [
+        "cli/cli"
+      ],
       "extractVersion": "^v(?<version>.*)$"
     },
     {
-      "matchDatasources": ["github-releases"],
-      "matchPackageNames": ["oven-sh/bun"],
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "matchPackageNames": [
+        "oven-sh/bun"
+      ],
       "extractVersion": "^bun-v(?<version>.*)$"
     },
     {
       "description": "Antigravity CLI manifest carries no releaseTimestamp",
-      "matchDatasources": ["custom.antigravity"],
+      "matchDatasources": [
+        "custom.antigravity"
+      ],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
       "description": "GHCR and Docker Hub digests carry no releaseTimestamp; keep tag@sha256 atomic",
-      "matchDatasources": ["docker"],
+      "matchDatasources": [
+        "docker"
+      ],
       "matchPackageNames": [
         "ghcr.io/actions/actions-runner",
         "docker.io/library/ubuntu"
@@ -64,8 +84,12 @@
     },
     {
       "description": "Paseo is 0.x with prerelease tags; review daemon upgrades manually",
-      "matchDatasources": ["docker"],
-      "matchPackageNames": ["ghcr.io/getpaseo/paseo"],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/getpaseo/paseo"
+      ],
       "automerge": false,
       "groupName": null,
       "ignoreUnstable": true,

@@ -5,8 +5,7 @@
 #   1. Image config invariants (USER root, ENTRYPOINT, WORKDIR, HEALTHCHECK)
 #   2. CLI matrix execution as uid 1000 under tmpfs /tmp
 #   3. Headless SSH commit signing, git credential store, gh token, env injection
-#   4. Live boot with empty /home/paseo bind mount (port 6767, plugin running, uid 1000)
-#   5. Live boot with pre-existing config.json (merge preserves host keys, seeds plugin)
+#   4. Live boot with empty /home/paseo bind mount (port 6767, CLIs on PATH, uid 1000)
 #
 # Usage: ./apps/paseo-with-agents/test.sh IMAGE
 set -euo pipefail
@@ -78,7 +77,7 @@ wait_for_health() {
 echo "Running paseo-with-agents validation against ${IMAGE} using ${ENGINE}..."
 
 # ── 1. Image config invariants ───────────────────────────────────────────────
-echo "[1/5] Image config invariants"
+echo "[1/4] Image config invariants"
 IMG_USER="$("${ENGINE}" inspect --format '{{.Config.User}}' "${IMAGE}")"
 IMG_ENTRY="$("${ENGINE}" inspect --format '{{json .Config.Entrypoint}}' "${IMAGE}")"
 IMG_WORKDIR="$("${ENGINE}" inspect --format '{{.Config.WorkingDir}}' "${IMAGE}")"
@@ -90,8 +89,8 @@ else
     fail "Config.User must be empty (root), got: ${IMG_USER}"
 fi
 
-if [ "${IMG_ENTRY}" = '["/usr/bin/tini","--","/usr/local/bin/entrypoint-seed.sh"]' ]; then
-    pass "Config.Entrypoint matches tini -> entrypoint-seed.sh"
+if [ "${IMG_ENTRY}" = '["/usr/bin/tini","--","/usr/local/bin/paseo-docker-entrypoint"]' ]; then
+    pass "Config.Entrypoint matches upstream tini -> paseo-docker-entrypoint"
 else
     fail "unexpected Config.Entrypoint: ${IMG_ENTRY}"
 fi
@@ -109,7 +108,7 @@ else
 fi
 
 # ── 2. CLI matrix as uid 1000 under tmpfs /tmp ──────────────────────────────
-echo "[2/5] CLI matrix as uid 1000 under tmpfs /tmp"
+echo "[2/4] CLI matrix as uid 1000 under tmpfs /tmp"
 if "${ENGINE}" run --rm "${ENGINE_EXTRA_FLAGS[@]}" \
     --user 1000:1000 \
     --tmpfs /tmp:size=256m,mode=1777 \
@@ -128,7 +127,7 @@ else
 fi
 
 # ── 3. Container identity & headless SSH commit signing ─────────────────────
-echo "[3/5] Container identity & headless SSH commit signing"
+echo "[3/4] Container identity & headless SSH commit signing"
 FIXTURE_DIR="$(mktemp -d /tmp/paseo-identity-test.XXXXXX)"
 TMPDIRS+=("${FIXTURE_DIR}")
 mkdir -p "${FIXTURE_DIR}/.ssh" "${FIXTURE_DIR}/.config/gh" "${FIXTURE_DIR}/.paseo"
@@ -288,7 +287,7 @@ else
 fi
 
 # ── 4. Live boot with empty /home/paseo bind mount ──────────────────────────
-echo "[4/5] Live boot with empty /home/paseo bind mount"
+echo "[4/4] Live boot with empty /home/paseo bind mount"
 EMPTY_HOME="$(mktemp -d /tmp/test-paseo-home.XXXXXX)"
 TMPDIRS+=("${EMPTY_HOME}")
 chmod 0777 "${EMPTY_HOME}"
@@ -310,89 +309,15 @@ if wait_for_health "${CID_EMPTY}"; then
         for b in claude opencode agy omp; do
             command -v "$b" >/dev/null
         done
-        test "$(stat -c %u /home/paseo/.paseo/plugins)" = "1000"
-        test "$(stat -c %u /home/paseo/.paseo/config.json)" = "1000"
-        paseo plugin ls --json | node -e "
-            const fs = require(\"fs\");
-            const list = JSON.parse(fs.readFileSync(0, \"utf8\"));
-            const p = list.find((x) => x.id === \"paseo-profiles\");
-            if (!p || p.status !== \"running\" || p.enabled !== true) {
-                console.error(\"unexpected plugin state:\", JSON.stringify(list));
-                process.exit(1);
-            }
-        "
+        test "$(stat -c %u /home/paseo/.paseo)" = "1000"
+        test "$(stat -c %u /home/paseo/.local/share)" = "1000"
     '; then
-        pass "empty-volume boot seeded paseo-profiles (running, uid 1000) and CLIs on PATH"
+        pass "empty-volume boot initialized uid-1000 dirs and CLIs on PATH"
     else
         fail "empty-volume exec verification failed"
     fi
 else
     fail "empty-volume container did not become healthy"
-fi
-
-# ── 5. Live boot with pre-existing config.json (merge without overwrite) ───
-echo "[5/5] Live boot with pre-existing config.json"
-MERGE_HOME="$(mktemp -d /tmp/test-paseo-merge.XXXXXX)"
-TMPDIRS+=("${MERGE_HOME}")
-mkdir -p "${MERGE_HOME}/.paseo"
-cat <<'EOF_CFG' > "${MERGE_HOME}/.paseo/config.json"
-{
-  "version": 1,
-  "daemon": {
-    "listen": "0.0.0.0:6767",
-    "hostnames": [
-      "test-host",
-      ".lan"
-    ]
-  }
-}
-EOF_CFG
-chmod 0777 "${MERGE_HOME}" "${MERGE_HOME}/.paseo"
-chmod 0666 "${MERGE_HOME}/.paseo/config.json"
-
-CID_MERGE="$("${ENGINE}" run -d "${ENGINE_EXTRA_FLAGS[@]}" \
-    -p 127.0.0.1::6767 \
-    -v "${MERGE_HOME}:/home/paseo" \
-    -e PASEO_PASSWORD=ci-test \
-    -e PASEO_VOICE_MODE_ENABLED=false \
-    -e PASEO_DICTATION_ENABLED=false \
-    -e PASEO_RELAY_ENABLED=false \
-    "${IMAGE}")"
-CONTAINERS+=("${CID_MERGE}")
-
-if wait_for_health "${CID_MERGE}"; then
-    pass "merge-config container healthy on port 6767"
-    if "${ENGINE}" exec --user paseo "${CID_MERGE}" bash -c '
-        set -euo pipefail
-        node -e "
-            const fs = require(\"fs\");
-            const cfg = JSON.parse(fs.readFileSync(\"/home/paseo/.paseo/config.json\", \"utf8\"));
-            const h = cfg.daemon && cfg.daemon.hostnames;
-            if (JSON.stringify(h) !== JSON.stringify([\"test-host\", \".lan\"])) {
-                console.error(\"hostnames lost:\", JSON.stringify(cfg));
-                process.exit(1);
-            }
-            if (cfg.pluginsEnabled !== true) {
-                console.error(\"pluginsEnabled missing:\", JSON.stringify(cfg));
-                process.exit(1);
-            }
-        "
-        paseo plugin ls --json | node -e "
-            const fs = require(\"fs\");
-            const list = JSON.parse(fs.readFileSync(0, \"utf8\"));
-            const p = list.find((x) => x.id === \"paseo-profiles\");
-            if (!p || p.status !== \"running\" || p.enabled !== true) {
-                console.error(\"unexpected plugin state:\", JSON.stringify(list));
-                process.exit(1);
-            }
-        "
-    '; then
-        pass "pre-existing config.json preserved and paseo-profiles seeded running"
-    else
-        fail "merge-config exec verification failed"
-    fi
-else
-    fail "merge-config container did not become healthy"
 fi
 
 if [ "${FAILURES}" -gt 0 ]; then
