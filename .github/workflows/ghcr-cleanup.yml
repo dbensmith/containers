@@ -1,5 +1,5 @@
 ---
-# Prune runner-image versions older than 90 days (#187).
+# Prune container image versions older than the retention window.
 #
 # GitHub Packages has NO automatic retention — every published version is kept
 # forever until something deletes it. The pool always runs `latest`, so old
@@ -26,6 +26,14 @@ on:
                 description: "List what would be deleted without deleting it"
                 type: boolean
                 default: true
+            retention_days:
+                description: "Delete versions older than this many days (0 deletes all non-protected versions)"
+                type: string
+                default: "90"
+            min_keep:
+                description: "Minimum newest versions to keep regardless of age (latest is always kept)"
+                type: string
+                default: "5"
 
 jobs:
     Prune:
@@ -35,10 +43,10 @@ jobs:
                 package: [actions-runner, paseo-with-agents]
         env:
             PACKAGE: ${{ matrix.package }}
-            RETENTION_DAYS: 90
-            # Never drop below this many versions regardless of age, so a long
+            # Never drop below min_keep versions regardless of age, so a long
             # quiet period cannot leave the package empty.
-            MIN_KEEP: 5
+            INPUT_RETENTION_DAYS: ${{ inputs.retention_days }}
+            INPUT_MIN_KEEP: ${{ inputs.min_keep }}
             DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
         steps:
             - name: Assert the cleanup token is present
@@ -55,6 +63,20 @@ jobs:
                   GH_TOKEN: ${{ secrets.GHCR_CLEANUP_TOKEN }}
               run: |
                   set -euo pipefail
+                  RETENTION_DAYS="${INPUT_RETENTION_DAYS:-90}"
+                  MIN_KEEP="${INPUT_MIN_KEEP:-5}"
+                  case "${RETENTION_DAYS}" in
+                      ''|*[!0-9]*)
+                          echo "::error::retention_days must be a non-negative integer (got '${RETENTION_DAYS}')"
+                          exit 1
+                          ;;
+                  esac
+                  case "${MIN_KEEP}" in
+                      ''|*[!0-9]*)
+                          echo "::error::min_keep must be a non-negative integer (got '${MIN_KEEP}')"
+                          exit 1
+                          ;;
+                  esac
                   cutoff=$(date -u -d "${RETENTION_DAYS} days ago" +%s)
 
                   # Paginate: a package accumulating a version per merge will
@@ -68,7 +90,7 @@ jobs:
 
                   # Newest first, so `head -n MIN_KEEP` is the protected set.
                   keep_ids=$(printf '%s\n' "${versions}" \
-                      | jq -rs 'sort_by(.created) | reverse | .[0:'"${MIN_KEEP}"'] | .[].id')
+                      | jq -rs --argjson n "${MIN_KEEP}" 'sort_by(.created) | reverse | .[0:$n] | .[].id')
 
                   deleted=0
                   while read -r v; do
