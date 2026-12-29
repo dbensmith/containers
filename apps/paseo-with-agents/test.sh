@@ -126,6 +126,48 @@ else
     fail "CLI matrix check failed"
 fi
 
+# ── 2b. Paseo runtime contract for the agent deploy ─────────────────────────
+# The agent playbook runs the OGMO plugin sync inside this container via
+# `docker exec ... node --input-type=module -` and expects Paseo >= 0.23.0
+# (ogmo-paseo-plugin's requirements.paseo) at /usr/local/bin/paseo.
+# The sync
+# resolves @getpaseo/client/node from the traced /opt/paseo closure and calls
+# createHostClient.
+echo "[2b/4] Paseo runtime contract"
+if "${ENGINE}" run --rm "${ENGINE_EXTRA_FLAGS[@]}" \
+    --user 1000:1000 \
+    --tmpfs /tmp:size=256m,mode=1777 \
+    --entrypoint /bin/bash "${IMAGE}" -c '
+        set -euo pipefail
+        node --version
+        test "$(command -v paseo)" = /usr/local/bin/paseo
+        paseo_version="$(paseo --version)"
+        echo "paseo ${paseo_version}"
+        [[ "${paseo_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]
+        printf "%s\n" 0.23.0 "${paseo_version}" | sort -V -C
+    '; then
+    pass "node runs and paseo is /usr/local/bin/paseo >= 0.23.0"
+else
+    fail "Paseo runtime contract check failed"
+fi
+
+if "${ENGINE}" run --rm "${ENGINE_EXTRA_FLAGS[@]}" \
+    --user 1000:1000 \
+    --entrypoint node "${IMAGE}" --input-type=module -e '
+        import { createRequire } from "node:module";
+        import { pathToFileURL } from "node:url";
+        const req = createRequire("/opt/paseo/package.json");
+        const mod = await import(pathToFileURL(req.resolve("@getpaseo/client/node")).href);
+        if (typeof mod.createHostClient !== "function") {
+            throw new Error("@getpaseo/client/node does not export createHostClient");
+        }
+        console.log("createHostClient ok");
+    '; then
+    pass "@getpaseo/client/node resolves from /opt/paseo and exports createHostClient"
+else
+    fail "@getpaseo/client/node resolution check failed"
+fi
+
 # ── 3. Container identity & headless SSH commit signing ─────────────────────
 echo "[3/4] Container identity & headless SSH commit signing"
 FIXTURE_DIR="$(mktemp -d /tmp/paseo-identity-test.XXXXXX)"
