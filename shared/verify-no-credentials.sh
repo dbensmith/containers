@@ -2,11 +2,9 @@
 # shared/verify-no-credentials.sh
 #
 # Proves empirically that a built image bakes no credential into any layer.
-# Shared by every image this repo publishes to GHCR — originally written for
-# the runner image (issue #186 invariant / SPEC V1,V11), generalized here to
-# also gate the paseo-with-agents image (v1.1 Paseo Docker migration, IMG-06)
-# rather than forking the check. Until this existed the invariant was only
-# asserted in a comment; this checks it against the actual built image.
+# Shared by every image this repo publishes to GHCR (actions-runner and
+# paseo-with-agents). Until this existed the invariant was only asserted in a
+# comment; this checks it against the actual built image.
 #
 # The answer gates whether the ghcr package can be public: anonymous pull is
 # only safe if the image genuinely carries nothing sensitive.
@@ -75,12 +73,10 @@ fi
 # Scanning them for key *shapes* produces only noise, which is worse than not
 # scanning — it trains us to wave the check through. Verified empirically:
 # across the 12 collection files the first run flagged, real token prefixes
-# matched 0 times. `node_modules` added when generalizing this script for the
-# paseo-with-agents image (v1.1 Paseo Docker migration): the vendor base
-# image's own `@getpaseo/server` dependency tree includes `dotenv`, whose
+# matched 0 times. `node_modules` is excluded because the paseo-with-agents
+# base image's `@getpaseo/server` dependency tree includes `dotenv`, whose
 # bundled README documents multi-line env values with a sample
-# `-----BEGIN RSA PRIVATE KEY-----` block — confirmed present in the
-# untouched base image itself, not introduced by any RUN step here.
+# `-----BEGIN RSA PRIVATE KEY-----` block.
 UPSTREAM_DIRS=(site-packages dist-packages ansible_collections archive-v0 .cache node_modules)
 
 # ── 3. Filesystem: known credential files, in the paths we control ──────────
@@ -90,7 +86,7 @@ container=$("${ENGINE}" create "${IMAGE}")
 trap '"${ENGINE}" rm -f "${container}" >/dev/null 2>&1 || true; rm -rf "${rootfs}"' EXIT
 "${ENGINE}" export "${container}" | tar -x -C "${rootfs}" 2>/dev/null || true
 
-our_paths=(home root etc/actions-runner opt/actions-runner/.credentials home/paseo home/code/repos)
+our_paths=(home root etc/actions-runner opt/actions-runner/.credentials home/paseo)
 cred_hits=""
 for p in "${our_paths[@]}"; do
     [ -e "${rootfs}/${p}" ] || continue
@@ -136,13 +132,11 @@ echo "[4/4] Token material (full filesystem)"
 # formats, not words, so a hit is a real leak wherever it lands.
 # The generic `sk-` prefix additionally requires a leading non-alphanumeric
 # boundary (or line start). It is only three characters, and without the
-# boundary it flagged upstream VMware content on the runner image's first
-# build after D-06 extended this gate (renovate PR #356, run 36724186501):
-# `ScsiDisk-<hex>` canonical device names and base64url RECORD digests such
-# as `sha256=_XNsk-BBieo...` (false positives — the `sk-` is mid-token,
-# preceded by an alphanumeric character in both). Genuine keys are standalone
-# tokens (env assignment, quoted string, line start), so the boundary costs
-# no real detections.
+# boundary it matched false positives in upstream content such as
+# `ScsiDisk-<hex>` canonical device names and base64url RECORD digests like
+# `sha256=_XNsk-BBieo...` (where `sk-` is mid-token). Genuine keys are
+# standalone tokens (env assignment, quoted string, line start), so the
+# boundary costs no real detections.
 #
 # `ops_` needs the same boundary for the same reason: TypeScript's diagnostic
 # identifiers include `for_await_loops_...`, where `ops_` is preceded by an

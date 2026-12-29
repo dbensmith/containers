@@ -1,10 +1,10 @@
 # check=skip=InvalidDefaultArgInFrom
 # apps/actions-runner/Dockerfile
 #
-# GitHub Actions runner image for the rootless-podman runner pools (M1, #186).
-# One image serves both the Staging and Production pools — env identity comes
-# entirely from what is injected at container start (labels, repo URL,
-# secret-zero env file), never from the image itself.
+# GitHub Actions runner image for rootless-podman runner pools.
+# One image serves multiple environments — identity comes entirely from what
+# is injected at container start (labels, repo URL, secret-zero env file),
+# never from the image itself.
 #
 # Build context is the REPO ROOT (paths below are repo-root-relative).
 # Shared tool pins live in shared/versions.env (single source) and are
@@ -15,15 +15,12 @@
 #       --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg RUNNER_AGENT_IMAGE="$RUNNER_AGENT_IMAGE" \
 #       -f apps/actions-runner/Dockerfile -t localhost/gha-runner:local .
 #
-# Invariants (issue #186 / SPEC V1,V11):
+# Invariants:
 #   - No credential of any kind is baked into any layer.
 #   - The runner process runs as the non-root `runner` user; there is no sudo
-#     in the image. CI bootstrap paths already support this (CI=true skips the
-#     sudo/apt branches of setup-env.sh). NOTE for the CI wiring sub-issue:
-#     fetch-ssh-keys's 1Password/install-cli-action step must be guarded to
-#     skip installation when `op` is already present (it is baked here).
-#   - Registration is handled by entrypoint.sh (--ephemeral, Approach C from
-#     spike #190). Re-check against #190's final design doc before GA.
+#     in the image.
+#   - Registration is handled by entrypoint.sh (--ephemeral; restart the
+#     container after each job so every job gets a fresh runner).
 
 # Base image + runner agent image refs: single-sourced in
 # shared/versions.env, passed in as build args (no defaults here).
@@ -46,7 +43,7 @@ ARG RUNNER_AGENT_IMAGE
 # This is a build stage ONLY, deliberately not the base image. Upstream ships
 # its own Microsoft .NET runtime-deps userland plus sudo, Docker CLI, Buildx
 # and Kubernetes container hooks for ARC — none of which belongs in a
-# rootless-podman pool image, and `sudo` would break a #186 invariant outright.
+# rootless-podman pool image, and `sudo` would break the non-root invariant.
 # Keep this current: `--disableupdate` means the image pin is the agent's only
 # version authority, and GitHub stops sending jobs to deprecated agents. A pin
 # left behind took the whole pool down (2.336.0 -> "Runner version v2.336.0 is
@@ -93,8 +90,7 @@ RUN set -eux; \
 # retries/timeouts stop a trickling mirror from hanging a layer forever.
 # Only switch after ca-certificates is installed above so HTTPS mirrors verify.
 #
-# Base tooling the CI jobs expect on a runner (see setup-env.sh CI path,
-# .github/actions/fetch-ssh-keys). Deliberately no sudo.
+# Base tooling CI jobs expect on a runner. Deliberately no sudo.
 RUN set -eux; \
     sed -i -E \
         's#^URIs: http://archive\.ubuntu\.com/ubuntu.*#URIs: mirror://mirrors.ubuntu.com/US.txt#' \
@@ -126,17 +122,14 @@ ARG UV_VERSION
 # bump, so leave it at uv's default and let the host uv cache (below) warm the pinned
 # interpreter in the host uv cache.
 
-# 1Password CLI — baked (issue #186: "Baked, not installed per-job").
-# Shared installer script (also used by the paseo-with-agents image); same
-# repo/keyring layout as setup-env.sh configures on the pet hosts.
+# 1Password CLI — baked into the image rather than installed per-job.
+# Uses the shared installer script (also used by paseo-with-agents).
 COPY --chmod=0755 shared/install-1password-cli.sh /tmp/install-1password-cli.sh
 RUN /tmp/install-1password-cli.sh && rm -f /tmp/install-1password-cli.sh
 
-# uv — pinned to the shared shared/versions.env value (the same pin
-# setup-env.sh installs for local dev), system-wide so every user shares one
-# binary. Versioned-URL form only:
-# `env UV_VERSION=x sh install.sh` silently ignores the pin and installs
-# latest (confirmed live; same form as containers/paseo/Containerfile).
+# uv — pinned to shared/versions.env, system-wide so every user shares one
+# binary. Versioned-URL form only: `env UV_VERSION=x sh install.sh` silently
+# ignores the pin and installs latest.
 RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" -o /tmp/uv-install.sh \
     && head -n 1 /tmp/uv-install.sh | grep -q '^#!/' \
     && env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 \
@@ -144,9 +137,8 @@ RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" -o /tmp/uv-instal
     && rm -f /tmp/uv-install.sh \
     && uv --version
 
-# GitHub CLI — baked so the workflows that use `gh` (pr-staging-validation's
-# resolve/report, and the hosted-only watchers) can run on the pool without
-# spending billed hosted minutes. The tarball comes from the release itself:
+# GitHub CLI — baked so CI workflows that invoke `gh` do not need to install
+# it per job. The tarball comes from the release itself:
 # old releases stay downloadable, so a rebuild before Renovate lands the next
 # bump still works (an apt repo serves only the newest version). The checksum
 # ships in that same release, so there is no second ARG for Renovate to
@@ -166,8 +158,8 @@ RUN userdel -r ubuntu 2>/dev/null || true \
 
 # GitHub Actions runner agent, pinned by the image digest above.
 # --disableupdate is passed at config time (entrypoint.sh): the image pin is the
-# only version authority, and updates ship as image rebuilds (reproducibility
-# goal of #186).
+# only version authority, and updates ship as image rebuilds for
+# reproducibility.
 #
 # installdependencies.sh runs HERE rather than being inherited from upstream, so
 # the agent's OS-level libraries (libicu, libssl, krb5) come from THIS image's
@@ -190,12 +182,9 @@ RUN cd /opt/actions-runner \
 
 # No dependency caches are baked into this image. The uv wheel cache and
 # Galaxy content live in host-backed directories bind-mounted into every
-# replica (roles/actions_runner Quadlet: UV_CACHE_DIR=/opt/uv-cache,
-# /opt/galaxy), so the first job on a host downloads once and later jobs
-# reuse it — while lockfile/content bumps no longer rebuild the image.
-# (.github/scripts/galaxy-if-stale.sh populates /opt/galaxy under flock on
-# first use per host; it falls back to a workspace-local install anywhere
-# the mount is absent.)
+# replica (UV_CACHE_DIR=/opt/uv-cache and /opt/galaxy), so the first job on a
+# host downloads once and later jobs reuse it — while lockfile/content bumps
+# no longer rebuild the image.
 RUN mkdir -p /opt/galaxy /opt/uv-cache && chown -R runner:runner /opt/galaxy /opt/uv-cache
 USER runner
 
