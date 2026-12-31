@@ -1,0 +1,3 @@
+netbox-proxbox==0.0.34.post3
+netbox-unifi-sync==0.3.27
+netbox-plugin-dns==1.7.4
