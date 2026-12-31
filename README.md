@@ -7,6 +7,7 @@ Public container image monorepo built and published to GitHub Container Registry
 | App directory | Image | Description |
 | --- | --- | --- |
 | `apps/actions-runner` | `ghcr.io/dbensmith/actions-runner` | Rootless ephemeral GitHub Actions runner (Ubuntu 26.04, pinned `actions-runner`, `uv`, `gh`, `op`, non-root `runner` user, no `sudo`). |
+| `apps/netbox-with-plugins` | `ghcr.io/dbensmith/netbox-with-plugins` | Stock `netboxcommunity/netbox` image extended with pinned `netbox-proxbox`, `netbox-unifi-sync`, and `netbox-plugin-dns` plugins (no secrets baked in). |
 | `apps/paseo-with-agents` | `ghcr.io/dbensmith/paseo-with-agents` | Hardened Paseo daemon image (`ghcr.io/getpaseo/paseo`) with `claude`, `opencode`, `omp`, `agy`, `gsd-core`, `apm`, `bun`, `gh`, `uv`, `op`, and SSH signing support. |
 
 ## Repository Layout

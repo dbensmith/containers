@@ -95,6 +95,21 @@
       "ignoreUnstable": true,
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "pinDigests": true
+    },
+    {
+      "description": "NetBox uses v<netbox>-<netbox-docker> tags; track full pinned versions and review manually for plugin compatibility",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "docker.io/netboxcommunity/netbox"
+      ],
+      "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+-\\d+\\.\\d+\\.\\d+$/",
+      "automerge": false,
+      "groupName": null,
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "pinDigests": true,
+      "versioning": "loose"
     }
   ]
 }
